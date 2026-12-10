@@ -1,0 +1,36 @@
+name: Deploy to VPS
+
+on:
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Quarto
+        uses: quarto-dev/quarto-actions/setup@v2
+
+      - name: Set up R (for pre/post-render asset scripts)
+        uses: r-lib/actions/setup-r@v2
+
+      - name: Render Quarto website (_frontend-1)
+        working-directory: _frontend-1
+        run: quarto render
+
+      - name: Sync _site/ to VPS via rsync over SSH
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$VPS_HOST" >> ~/.ssh/known_hosts
+          rsync -avz --delete --exclude=maintenance.html \
+            -e "ssh -i ~/.ssh/deploy_key" \
+            _frontend-1/_site/ \
+            "${VPS_USER}@${VPS_HOST}:/srv/projects/absent-from-chronic/"
