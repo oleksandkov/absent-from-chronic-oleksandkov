@@ -86,10 +86,20 @@ class HistoryTurn(BaseModel):
     content: str = Field(..., max_length=2500)
 
 
+class SelectedImage(BaseModel):
+    mime_type: str = Field(..., pattern=r"^image/(jpeg|png|webp)$")
+    data_base64: str = Field(..., min_length=20, max_length=750_000)
+    caption: str | None = Field(default=None, max_length=400)
+
+
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=2000)
     current_url: str | None = Field(default=None, max_length=300)
     current_title: str | None = Field(default=None, max_length=200)
+    selected_text: str | None = Field(default=None, max_length=2500)
+    selected_section: str | None = Field(default=None, max_length=200)
+    selected_table: str | None = Field(default=None, max_length=6000)
+    selected_image: SelectedImage | None = None
     history: list[HistoryTurn] = Field(default_factory=list)
 
 
@@ -156,9 +166,15 @@ def chat(req: ChatRequest, request: Request) -> StreamingResponse:
         for t in req.history[-MAX_HISTORY_TURNS:]
     ]
 
-    # Cache hit check for single-turn / starter questions
+    selected_text = (req.selected_text or "").strip() or None
+    selected_section = (req.selected_section or "").strip() or None
+    selected_table = (req.selected_table or "").strip() or None
+    selected_image = req.selected_image
+    has_attachment = bool(selected_text or selected_table or selected_image)
+
+    # Cache hit check for single-turn / starter questions without attachments
     cache_key = ""
-    if not trimmed_history:
+    if not trimmed_history and not has_attachment:
         norm_url = (req.current_url or "").split("#")[0].split("?")[0]
         cache_key = f"{norm_url}||{message.lower()}"
         cached = guard.get_cached(cache_key)
@@ -184,9 +200,21 @@ def chat(req: ChatRequest, request: Request) -> StreamingResponse:
     def event_stream() -> Iterator[str]:
         collected: list[str] = []
         try:
-            q_emb = llm.embed_query(message)
+            # Enrich retrieval query with selected quote / chart caption / section
+            retrieval_parts = [message]
+            if selected_section:
+                retrieval_parts.append(selected_section)
+            if selected_text:
+                retrieval_parts.append(selected_text[:500])
+            if selected_image and selected_image.caption:
+                retrieval_parts.append(selected_image.caption)
+            if selected_table:
+                retrieval_parts.append(selected_table[:300])
+            retrieval_query = "\n".join(retrieval_parts)
+
+            q_emb = llm.embed_query(retrieval_query)
             chunks = retriever.search(
-                query=message,
+                query=retrieval_query,
                 query_embedding=q_emb,
                 current_url=req.current_url,
                 top_k=8,
@@ -214,6 +242,20 @@ def chat(req: ChatRequest, request: Request) -> StreamingResponse:
                 chunks=chunks,
                 current_url=req.current_url,
                 current_title=req.current_title,
+                selected_text=selected_text,
+                selected_section=selected_section,
+                selected_table=selected_table,
+                image_caption=selected_image.caption if selected_image else None,
+                has_image=selected_image is not None,
+            )
+
+            image_payload = (
+                {
+                    "mime_type": selected_image.mime_type,
+                    "data": selected_image.data_base64,
+                }
+                if selected_image is not None
+                else None
             )
 
             for delta in llm.stream_chat(
@@ -221,6 +263,7 @@ def chat(req: ChatRequest, request: Request) -> StreamingResponse:
                 user_prompt=user_prompt,
                 history=trimmed_history,
                 max_output_tokens=MAX_OUTPUT_TOKENS,
+                image=image_payload,
             ):
                 collected.append(delta)
                 yield sse_event("delta", {"text": delta})

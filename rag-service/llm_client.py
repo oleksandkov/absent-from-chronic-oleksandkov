@@ -134,8 +134,9 @@ class LLMClient:
         user_prompt: str,
         history: list[dict[str, str]] | None = None,
         max_output_tokens: int = 1024,
+        image: dict[str, str] | None = None,
     ) -> Iterator[str]:
-        """Yield incremental text chunks from the configured LLM provider."""
+        """Yield incremental text chunks from the configured LLM provider (text or multimodal)."""
         history = history or []
 
         if self.provider == "gemini":
@@ -144,11 +145,12 @@ class LLMClient:
                 user_prompt=user_prompt,
                 history=history,
                 max_output_tokens=max_output_tokens,
+                image=image,
             )
             return
 
-        # OpenRouter (OpenAI Chat Completions streaming)
-        messages: list[dict[str, str]] = [
+        # OpenRouter (OpenAI Chat Completions streaming, with optional Vision image)
+        messages: list[dict] = [
             {"role": "system", "content": system_instruction}
         ]
         for turn in history:
@@ -156,7 +158,20 @@ class LLMClient:
             content = (turn.get("content") or "").strip()
             if content:
                 messages.append({"role": role, "content": content})
-        messages.append({"role": "user", "content": user_prompt})
+
+        if image and image.get("data") and image.get("mime_type"):
+            data_url = f"data:{image['mime_type']};base64,{image['data']}"
+            messages.append(
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": user_prompt},
+                        {"type": "image_url", "image_url": {"url": data_url}},
+                    ],
+                }
+            )
+        else:
+            messages.append({"role": "user", "content": user_prompt})
 
         stream = self._client.chat.completions.create(
             model=self.llm_model,
@@ -178,6 +193,7 @@ class LLMClient:
         user_prompt: str,
         history: list[dict[str, str]],
         max_output_tokens: int,
+        image: dict[str, str] | None = None,
     ) -> Iterator[str]:
         """Stream from Gemini using Interactions API when available, with SDK fallback."""
         # Format multi-turn transcript cleanly into the input so RAG context stays
@@ -194,12 +210,27 @@ class LLMClient:
             lines.append(user_prompt)
             full_input = "\n".join(lines)
 
+        has_image = bool(image and image.get("data") and image.get("mime_type"))
+
         # Prefer Interactions API (google-genai >= 3.x)
         interactions_api = getattr(self._client, "interactions", None)
         if interactions_api is not None and hasattr(interactions_api, "create"):
+            interaction_input: str | list[dict[str, str]]
+            if has_image and image is not None:
+                interaction_input = [
+                    {"type": "text", "text": full_input},
+                    {
+                        "type": "image",
+                        "data": image["data"],
+                        "mime_type": image["mime_type"],
+                    },
+                ]
+            else:
+                interaction_input = full_input
+
             stream = interactions_api.create(
                 model=self.llm_model,
-                input=full_input,
+                input=interaction_input,
                 system_instruction=system_instruction,
                 generation_config={"max_output_tokens": max_output_tokens},
                 store=False,
@@ -224,11 +255,22 @@ class LLMClient:
             return
 
         # Fallback for older google-genai 1.x/2.x if Interactions API is absent
+        import base64
         from google.genai import types
+
+        contents: list | str = full_input
+        if has_image and image is not None:
+            contents = [
+                full_input,
+                types.Part.from_bytes(
+                    data=base64.b64decode(image["data"]),
+                    mime_type=image["mime_type"],
+                ),
+            ]
 
         stream = self._client.models.generate_content_stream(
             model=self.llm_model,
-            contents=full_input,
+            contents=contents,
             config=types.GenerateContentConfig(
                 system_instruction=system_instruction,
                 max_output_tokens=max_output_tokens,

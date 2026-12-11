@@ -43,6 +43,7 @@ Strict Grounding Rules:
 - ALWAYS cite relevant website pages using clickable Markdown links in the exact format `[Readable Title](/content/...#anchor)` (or GitHub links for R scripts) so the user can jump directly to the source.
 - Never invent numbers, survey years, authors' private contact details, or results not present in the context. If something is not on the website (for example, raw row-level CCHS microdata in `data-private/`, or survey cycles outside 2010–2011 and 2013–2014), say so clearly and point the user to the closest relevant page instead.
 - Language policy: Default to **English** for all responses (including short keyword/variable queries like `lopg040` or `Table 4`, and any other language). Switch languages ONLY when the user clearly writes in **French** (reply in French) or **Ukrainian** (reply in Ukrainian). Always keep exact technical identifiers (`days_absent_total`, `lopg040`, `eda-81`, `model-1`, `Table 3`) unchanged.
+- Formatting rule: NEVER output raw LaTeX delimiters (`$...$` or `$$...$$`) or raw LaTeX commands (`\lambda`, `\approx`, `\times`, `\beta`, `\le`, `\ge`). Always write clean Unicode characters directly (e.g., `λ`, `≈`, `×`, `β`, `≤`, `≥`, `±`, `R²`, `x-axis`, `2 × 2`).
 - Be concise, structured, and helpful.
 
 === PROJECT PROFILE (AUTHORS, MISSION, GITHUB) ===
@@ -58,11 +59,37 @@ def build_user_prompt(
     chunks: list[RetrievedChunk],
     current_url: str | None = None,
     current_title: str | None = None,
+    selected_text: str | None = None,
+    selected_section: str | None = None,
+    selected_table: str | None = None,
+    image_caption: str | None = None,
+    has_image: bool = False,
 ) -> str:
     header_parts = []
     if current_url:
         label = f"{current_title} ({current_url})" if current_title else current_url
         header_parts.append(f"User is currently viewing: {label}")
+    if selected_section:
+        header_parts.append(f"Selected section on page: {selected_section}")
+
+    attachment_blocks: list[str] = []
+    if selected_text:
+        attachment_blocks.append(
+            f"=== USER-SELECTED QUOTE ===\n{selected_text.strip()}"
+        )
+    if selected_table:
+        attachment_blocks.append(
+            f"=== USER-SELECTED TABLE ===\n{selected_table.strip()}"
+        )
+    if has_image:
+        cap = (image_caption or "").strip() or "(no caption provided)"
+        attachment_blocks.append(
+            "=== USER-ATTACHED CHART IMAGE ===\n"
+            f"Caption / context: {cap}\n"
+            "An image of this chart is attached to this message. Inspect the visual "
+            "elements (axes, labels, values, legend, curves) carefully and cross-check "
+            "them against the Retrieved Website Context below."
+        )
 
     context_blocks: list[str] = []
     for idx, ch in enumerate(chunks, start=1):
@@ -75,9 +102,12 @@ def build_user_prompt(
 
     context_str = "\n\n---\n\n".join(context_blocks) if context_blocks else "(No matching chunks retrieved.)"
     loc = ("\n".join(header_parts) + "\n\n") if header_parts else ""
+    attachments = ("\n\n".join(attachment_blocks) + "\n\n") if attachment_blocks else ""
 
     return (
-        f"{loc}=== RETRIEVED WEBSITE CONTEXT ===\n"
+        f"{loc}"
+        f"{attachments}"
+        f"=== RETRIEVED WEBSITE CONTEXT ===\n"
         f"{context_str}\n\n"
         f"=== USER QUESTION ===\n"
         f"{message}"

@@ -24,6 +24,9 @@ CURRENT_PAGE_RE = re.compile(
 )
 
 
+BOILERPLATE_SECTIONS = {"session", "session info", "session information", "session-info"}
+
+
 @dataclass
 class RetrievedChunk:
     chunk_id: int
@@ -185,6 +188,11 @@ class HybridRetriever:
 
         ranked_ids = sorted(scores.keys(), key=lambda c: scores[c], reverse=True)
 
+        def is_boilerplate(ch: dict) -> bool:
+            sec = (ch.get("section_title") or "").strip().lower()
+            anc = (ch.get("anchor") or "").strip().lower()
+            return sec in BOILERPLATE_SECTIONS or anc in BOILERPLATE_SECTIONS
+
         selected: list[RetrievedChunk] = []
         if want_code:
             # Blend prose/tables + R code chunks
@@ -192,6 +200,8 @@ class HybridRetriever:
             c_taken = k_taken = 0
             for cid in ranked_ids:
                 ch = self.chunks[self.id_to_idx[cid]]
+                if is_boilerplate(ch):
+                    continue
                 if ch["chunk_type"] == "code" and k_taken < code_quota:
                     selected.append(self._to_result(ch, scores[cid]))
                     k_taken += 1
@@ -204,7 +214,7 @@ class HybridRetriever:
             # Narrative & tables only (avoids R plotting noise)
             for cid in ranked_ids:
                 ch = self.chunks[self.id_to_idx[cid]]
-                if ch["chunk_type"] != "content":
+                if ch["chunk_type"] != "content" or is_boilerplate(ch):
                     continue
                 selected.append(self._to_result(ch, scores[cid]))
                 if len(selected) >= top_k:

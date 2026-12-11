@@ -267,6 +267,12 @@ def parse_html_page(html_path: Path, site_content_dir: Path) -> tuple[PageRecord
         buf = []
         if len(joined) < MIN_CHUNK_CHARS:
             return
+        # Skip boilerplate R sessionInfo() sections so sources stay substantive
+        if (
+            current_sec_title.strip().lower() in ("session", "session info", "session information")
+            or current_anchor.strip().lower() in ("session", "session-info")
+        ):
+            return
         if not first_para:
             first_para = joined.replace("\n", " ")[:240]
         for piece in split_long_text(joined):
