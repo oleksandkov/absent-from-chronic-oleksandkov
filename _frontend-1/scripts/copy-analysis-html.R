@@ -3,46 +3,66 @@
 # Why needed: REDIRECTED pages point to standalone HTML reports that live outside
 #   content/. The self-containment rule applies to content/ as a source
 #   tree; the rendered _site/ needs these HTML targets placed alongside the stubs.
-#   Also injects the site analytics script from _quarto.yml into standalone HTML
-#   targets so direct and redirected report visits are tracked.
+#   Also injects global <script> tags from _quarto.yml (Umami analytics + RAG widget)
+#   into standalone HTML targets so all 24 pages share tracking and assistant UI.
 
 # Determine project root (this script runs from _frontend-1/)
 project_root <- normalizePath(file.path(getwd(), ".."), winslash = "/")
 site_dir <- file.path(getwd(), "_site")
 missing_sources <- character(0)
 
-# Extract Umami analytics <script> tag from _quarto.yml (single source of truth)
-read_analytics_tag <- function(quarto_yml_path) {
-  if (!file.exists(quarto_yml_path)) return(NULL)
+# Ensure static widget asset is present in _site/assets/
+widget_src <- file.path(getwd(), "assets", "rag-widget.js")
+if (file.exists(widget_src)) {
+  widget_dest_dir <- file.path(site_dir, "assets")
+  if (!dir.exists(widget_dest_dir)) dir.create(widget_dest_dir, recursive = TRUE)
+  file.copy(widget_src, file.path(widget_dest_dir, "rag-widget.js"), overwrite = TRUE)
+}
+
+# Extract global <script> tags (Umami + RAG widget) from _quarto.yml
+read_head_scripts <- function(quarto_yml_path) {
+  if (!file.exists(quarto_yml_path)) return(character(0))
   lines <- readLines(quarto_yml_path, warn = FALSE, encoding = "UTF-8")
-  idx <- grep("<script[^>]*data-website-id=.*</script>", lines, perl = TRUE)
-  if (length(idx) == 0L) return(NULL)
-  trimws(lines[[idx[[1L]]]])
+  idx <- grep("<script[^>]+(data-website-id=|rag-widget\\.js)[^>]*>.*</script>", lines, perl = TRUE)
+  if (length(idx) == 0L) return(character(0))
+  trimws(lines[idx])
 }
 
-analytics_tag <- read_analytics_tag(file.path(getwd(), "_quarto.yml"))
-if (!is.null(analytics_tag)) {
-  message("Analytics tag detected in _quarto.yml; will inject into standalone HTML targets.")
+head_scripts <- read_head_scripts(file.path(getwd(), "_quarto.yml"))
+if (length(head_scripts) > 0L) {
+  message("Detected ", length(head_scripts), " global <script> tag(s) in _quarto.yml; will inject into standalone HTML targets.")
 } else {
-  message("No analytics tag detected in _quarto.yml; skipping analytics injection.")
+  message("No global <script> tags detected in _quarto.yml; skipping head injection.")
 }
 
-# Inject analytics tag before </head> in a copied standalone HTML file (idempotent)
-inject_analytics <- function(html_path, tag) {
-  if (is.null(tag) || !nzchar(tag) || !file.exists(html_path)) return(invisible(FALSE))
+# Inject global <script> tags before </head> in a copied standalone HTML file (idempotent)
+inject_head_scripts <- function(html_path, tags) {
+  if (length(tags) == 0L || !file.exists(html_path)) return(invisible(0L))
   fsize <- file.info(html_path)$size
-  if (is.na(fsize) || fsize <= 0) return(invisible(FALSE))
+  if (is.na(fsize) || fsize <= 0) return(invisible(0L))
   raw_text <- readChar(html_path, fsize, useBytes = TRUE)
-  if (grepl("data-website-id=", raw_text, fixed = TRUE, useBytes = TRUE)) {
-    return(invisible(FALSE))
-  }
   if (!grepl("</head>", raw_text, fixed = TRUE, useBytes = TRUE)) {
-    warning("Could not find </head> for analytics injection in: ", html_path)
-    return(invisible(FALSE))
+    warning("Could not find </head> for script injection in: ", html_path)
+    return(invisible(0L))
   }
-  updated <- sub("</head>", paste0(tag, "\n</head>"), raw_text, fixed = TRUE, useBytes = TRUE)
+  to_add <- character(0)
+  for (tag in tags) {
+    marker <- if (grepl("data-website-id=", tag, fixed = TRUE)) {
+      "data-website-id="
+    } else if (grepl("rag-widget.js", tag, fixed = TRUE)) {
+      "rag-widget.js"
+    } else {
+      tag
+    }
+    if (!grepl(marker, raw_text, fixed = TRUE, useBytes = TRUE)) {
+      to_add <- c(to_add, tag)
+    }
+  }
+  if (length(to_add) == 0L) return(invisible(0L))
+  block <- paste(to_add, collapse = "\n")
+  updated <- sub("</head>", paste0(block, "\n</head>"), raw_text, fixed = TRUE, useBytes = TRUE)
   writeBin(charToRaw(updated), html_path)
-  invisible(TRUE)
+  invisible(length(to_add))
 }
 
 # Helper: copy HTML to _site at the correct relative path
@@ -53,8 +73,9 @@ copy_html <- function(source_rel, dest_subdir, dest_filename) {
   dest <- file.path(dest_dir, dest_filename)
   if (file.exists(src)) {
     file.copy(src, dest, overwrite = TRUE)
-    injected <- inject_analytics(dest, analytics_tag)
-    message("Copied: ", src, " -> ", dest, if (isTRUE(injected)) " (+analytics)" else "")
+    n_inj <- inject_head_scripts(dest, head_scripts)
+    suffix <- if (n_inj > 0L) paste0(" (+", n_inj, " scripts)") else ""
+    message("Copied: ", src, " -> ", dest, suffix)
   } else {
     missing_sources <<- c(missing_sources, source_rel)
     message("MISSING: ", src)
@@ -115,11 +136,12 @@ copy_bundle <- function(source_rel, dest_subdir, members) {
       recursive = dir.exists(member_path)
     )
     dest_member <- file.path(dest_dir, member)
-    injected <- FALSE
+    n_inj <- 0L
     if (!dir.exists(dest_member) && grepl("\\.html$", dest_member, ignore.case = TRUE)) {
-      injected <- inject_analytics(dest_member, analytics_tag)
+      n_inj <- inject_head_scripts(dest_member, head_scripts)
     }
-    message("Copied: ", member_path, " -> ", dest_dir, if (isTRUE(injected)) " (+analytics)" else "")
+    suffix <- if (n_inj > 0L) paste0(" (+", n_inj, " scripts)") else ""
+    message("Copied: ", member_path, " -> ", dest_dir, suffix)
   }
 }
 
