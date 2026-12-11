@@ -2,6 +2,16 @@
   // Never mount inside meta-refresh redirect stubs or duplicate mounts
   if (document.querySelector('meta[http-equiv="refresh"]')) return;
   if (window.__afcRagWidgetMounted) return;
+
+  // Only mount on the production/staging VPS domains and local development hosts
+  const ALLOWED_HOSTS = new Set([
+    "absent-from-chronic.fidesaa.ca",
+    "test-absent-from-chronic.fidesaa.ca",
+    "localhost",
+    "127.0.0.1",
+  ]);
+  if (!ALLOWED_HOSTS.has(window.location.hostname)) return;
+
   window.__afcRagWidgetMounted = true;
 
   const STORAGE_KEY = "afc_rag_chat_v2";
