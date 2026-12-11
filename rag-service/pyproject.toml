@@ -1,0 +1,15 @@
+[project]
+name = "absent-from-chronic-rag"
+version = "0.1.0"
+description = "Lightweight hybrid RAG assistant for the Absent from Chronic research website"
+requires-python = ">=3.11"
+dependencies = [
+    "beautifulsoup4>=4.12.3",
+    "fastapi>=0.115.0",
+    "google-genai>=1.0.0",
+    "lxml>=5.3.0",
+    "numpy>=2.0.0",
+    "openai>=1.55.0",
+    "python-dotenv>=1.0.1",
+    "uvicorn>=0.32.0",
+]

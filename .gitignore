@@ -194,3 +194,8 @@ _frontend-1/content/images/g23_chronic_vs_other_only_raw_split_distribution.png
 Rplots.pdf
 libs/images/2026-07-13/generic-fugal-structure.jpg
 libs/images/2026-07-13/internal-script-structure.jpg
+
+rag-service/.env
+rag-service/.venv/
+rag-service/data/
+rag-service/__pycache__/
