@@ -10,6 +10,27 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Configure SSH for VPS
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$VPS_HOST" >> ~/.ssh/known_hosts
+
+      - name: Pull staged analysis reports from VPS
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+        run: |
+          rsync -avz \
+            -e "ssh -i ~/.ssh/deploy_key" \
+            "${VPS_USER}@${VPS_HOST}:/srv/projects/absent-from-chronic/staging/analysis/" \
+            analysis/
+
       - name: Set up Quarto
         uses: quarto-dev/quarto-actions/setup@v2
 
@@ -24,13 +45,10 @@ jobs:
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER }}
-          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
         run: |
-          mkdir -p ~/.ssh
-          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy_key
-          chmod 600 ~/.ssh/deploy_key
-          ssh-keyscan -H "$VPS_HOST" >> ~/.ssh/known_hosts
-          rsync -avz --delete --exclude=maintenance.html \
+          rsync -avz --delete \
+            --exclude=maintenance.html \
+            --exclude=/staging \
             -e "ssh -i ~/.ssh/deploy_key" \
             _frontend-1/_site/ \
             "${VPS_USER}@${VPS_HOST}:/srv/projects/absent-from-chronic/"
