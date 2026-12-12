@@ -1,0 +1,578 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Absent from Chronic — RAG File-Map Explorer</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      color: #212529;
+      background: #f8f9fa;
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+    }
+    header {
+      background: #2c3e50;
+      color: #ffffff;
+      padding: 12px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    header h1 { margin: 0; font-size: 16px; font-weight: 600; }
+    header .sub { font-size: 12px; color: #ced4da; margin-top: 2px; }
+    .controls {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    input[type="search"], select, button {
+      font-family: inherit;
+      font-size: 12.5px;
+      padding: 5px 10px;
+      border-radius: 5px;
+      border: 1px solid rgba(255,255,255,0.28);
+      background: rgba(255,255,255,0.12);
+      color: #ffffff;
+    }
+    input[type="search"]::placeholder { color: #ced4da; }
+    input[type="search"] { width: 190px; outline: none; }
+    select, button { cursor: pointer; }
+    select option { color: #212529; background: #ffffff; }
+    button:hover, select:hover { background: rgba(255,255,255,0.22); }
+    .toggle-lbl {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 12px;
+      color: #e9ecef;
+      cursor: pointer;
+    }
+
+    .workspace {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 1fr 350px;
+      min-height: 0;
+    }
+    @media (max-width: 920px) {
+      .workspace { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }
+      .sidebar { border-top: 1px solid #dee2e6; max-height: 40vh; }
+    }
+    .main-col {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      border-right: 1px solid #dee2e6;
+    }
+    .canvas-wrap {
+      flex: 1;
+      overflow: auto;
+      background: #ffffff;
+      padding: 14px;
+    }
+    svg { display: block; }
+
+    .group-bg { fill: #f8f9fa; stroke: #dee2e6; stroke-width: 1; rx: 8; }
+    .group-title {
+      font-size: 10.5px;
+      font-weight: 700;
+      fill: #6c757d;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .edge {
+      fill: none;
+      stroke: #adb5bd;
+      stroke-width: 1.4;
+      opacity: 0.16;
+      transition: opacity 0.15s ease, stroke 0.15s ease, stroke-width 0.15s ease;
+    }
+    .edge.show-all { opacity: 0.45; }
+    .edge.dashed { stroke-dasharray: 5 4; }
+    .edge.dim { opacity: 0.05; }
+    .edge.active { stroke: #2c3e50; stroke-width: 2.4; opacity: 0.95; }
+
+    .node { cursor: pointer; transition: opacity 0.15s ease; }
+    .node.dim { opacity: 0.22; }
+    .node rect { rx: 7; transition: stroke-width 0.12s ease; }
+    .node.priority-high rect { fill: #2c3e50; stroke: #1a252f; stroke-width: 2.2; }
+    .node.priority-high text { fill: #ffffff; }
+    .node.priority-high .node-meta { fill: #ced4da; }
+
+    .node.priority-normal rect { fill: #ffffff; stroke: #2c3e50; stroke-width: 1.4; }
+    .node.priority-normal text { fill: #212529; }
+    .node.priority-normal .node-meta { fill: #6c757d; }
+
+    .node.priority-low rect { fill: #f8f9fa; stroke: #adb5bd; stroke-width: 1.2; }
+    .node.priority-low text { fill: #495057; }
+    .node.priority-low .node-meta { fill: #868e96; }
+
+    .node.excluded rect {
+      fill: #ffffff;
+      stroke: #adb5bd;
+      stroke-width: 1.5;
+      stroke-dasharray: 5 4;
+    }
+    .node.excluded text { fill: #868e96; }
+
+    .node.selected rect {
+      stroke: #0d6efd;
+      stroke-width: 3;
+      filter: drop-shadow(0 3px 8px rgba(44, 62, 80, 0.22));
+    }
+    .node-title { font-size: 12px; font-weight: 600; }
+    .node-meta { font-size: 10.5px; }
+
+    .legend {
+      display: flex;
+      gap: 14px;
+      flex-wrap: wrap;
+      padding: 9px 16px;
+      border-top: 1px solid #dee2e6;
+      background: #f8f9fa;
+      font-size: 11.5px;
+      color: #495057;
+    }
+    .legend-item { display: inline-flex; align-items: center; gap: 6px; }
+    .swatch { width: 13px; height: 13px; border-radius: 3px; display: inline-block; }
+
+    .sidebar {
+      background: #ffffff;
+      padding: 18px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .empty-hint { color: #6c757d; font-size: 13px; line-height: 1.55; margin-top: 12px; }
+    .stats-box {
+      background: #f8f9fa;
+      border: 1px solid #e9ecef;
+      border-radius: 6px;
+      padding: 10px 12px;
+      font-size: 12px;
+      color: #495057;
+      line-height: 1.55;
+    }
+    .badge-row { display: flex; gap: 6px; flex-wrap: wrap; }
+    .badge {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 4px;
+      background: #e9ecef;
+      color: #212529;
+    }
+    .badge.high { background: #2c3e50; color: #ffffff; }
+    .badge.excluded { background: #fff5f5; color: #842029; border: 1px dashed #f5c2c7; }
+    .card-title { margin: 0; font-size: 15.5px; color: #212529; line-height: 1.3; }
+    .card-url {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px;
+      color: #495057;
+      background: #f8f9fa;
+      padding: 5px 8px;
+      border-radius: 4px;
+      border: 1px solid #e9ecef;
+      word-break: break-all;
+    }
+    .open-link {
+      color: #2c3e50;
+      font-family: inherit;
+      font-weight: 600;
+      white-space: nowrap;
+      text-decoration: underline;
+    }
+    .field-label {
+      font-size: 10.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: #6c757d;
+      margin-bottom: 4px;
+    }
+    .field-val { font-size: 13px; line-height: 1.5; color: #212529; }
+    .chips { display: flex; flex-wrap: wrap; gap: 5px; }
+    .chip {
+      font-size: 11.5px;
+      padding: 2px 8px;
+      border-radius: 4px;
+      background: #f8f9fa;
+      border: 1px solid #dee2e6;
+      color: #2c3e50;
+    }
+    .chip.clickable { cursor: pointer; }
+    .chip.clickable:hover { background: #e9ecef; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Absent from Chronic — RAG File-Map Explorer</h1>
+      <div class="sub">Epidemiology researchers, Principal Investigator, and technical collaborators · Auto-generated from <code>file-map.yml</code> · Click any node to isolate its 1-hop related links</div>
+    </div>
+    <div class="controls">
+      <input type="search" id="searchBox" placeholder="Search id, keyword, title..." />
+      <select id="groupFilter"><option value="all">All groups</option></select>
+      <select id="priorityFilter">
+        <option value="all">All priorities</option>
+        <option value="high">High priority</option>
+        <option value="normal">Normal priority</option>
+        <option value="low">Low priority</option>
+      </select>
+      <label class="toggle-lbl">
+        <input type="checkbox" id="showAllEdges" />
+        <span>All arrows</span>
+      </label>
+      <button id="resetBtn" type="button">Reset</button>
+    </div>
+  </header>
+
+  <div class="workspace">
+    <div class="main-col">
+      <div class="canvas-wrap">
+        <svg id="graph" aria-label="Interactive RAG file-map graph">
+          <defs>
+            <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#adb5bd" />
+            </marker>
+            <marker id="arrow-active" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#2c3e50" />
+            </marker>
+          </defs>
+          <g id="groupsLayer"></g>
+          <g id="edgesLayer"></g>
+          <g id="nodesLayer"></g>
+        </svg>
+      </div>
+      <div class="legend">
+        <span class="legend-item"><span class="swatch" style="background:#2c3e50;border:2px solid #1a252f;"></span> Priority: High</span>
+        <span class="legend-item"><span class="swatch" style="background:#fff;border:1.4px solid #2c3e50;"></span> Priority: Normal</span>
+        <span class="legend-item"><span class="swatch" style="background:#f8f9fa;border:1.2px solid #adb5bd;"></span> Priority: Low</span>
+        <span class="legend-item"><span class="swatch" style="background:#fff;border:1.5px dashed #adb5bd;"></span> Excluded</span>
+        <span class="legend-item">→ Arrows = <code>related</code> (1-hop RAG graph)</span>
+      </div>
+    </div>
+
+    <aside class="sidebar" id="sidebar"></aside>
+  </div>
+
+  <script>
+    const DATA = {"site": "Absent from Chronic", "audience": "Epidemiology researchers, Principal Investigator, and technical collaborators", "groups": [{"id": "overview", "label": "Overview & Proposal"}, {"id": "data-primer", "label": "Data Primer"}, {"id": "predictors", "label": "Predictors (Andersen Domains & Missingness)"}, {"id": "outcome", "label": "Outcome Exploration"}, {"id": "modeling", "label": "Statistical Models"}, {"id": "synthesis", "label": "Interpretation & Synthesis"}, {"id": "pipeline", "label": "Data Pipeline & Manifests"}, {"id": "docs", "label": "Documentation & Slides"}], "pages": [{"page_id": "index", "url": "/content/index.html", "title": "Absent from Chronic (Home)", "group": "overview", "group_label": "Overview & Proposal", "order": 1, "priority": "high", "description": "Introduces the CCHS work absenteeism study, the 63,843-worker sample, the primary LOP outcome, and all site sections.", "keywords": ["home", "overview", "study summary", "CCHS", "63843", "LOP", "absenteeism"], "related": ["project-proposal", "site-map", "eda-81"], "notes": "Direct new visitors here or to project-proposal for overall study scope.", "include_in_rag": true}, {"page_id": "project-proposal", "url": "/content/docs/project-proposal.html", "title": "Project Proposal", "group": "overview", "group_label": "Overview & Proposal", "order": 2, "priority": "high", "description": "States the authoritative PI statistical analysis plan (§1–§6), inclusion criteria, variable list, and target deliverable tables.", "keywords": ["proposal", "protocol", "stats_instructions", "section 1-6", "Table 1", "Table 2", "Table 3", "Table 4", "Table 5", "PI requirements"], "related": ["index", "variable-inclusion", "model-1"], "notes": "Use as the primary reference when users ask what the study must deliver or why a modeling choice exists.", "include_in_rag": true}, {"page_id": "variable-inclusion", "url": "/content/data-primer/variable-inclusion.html", "title": "Variable Inclusion (§2.2 vs. Ellis)", "group": "data-primer", "group_label": "Data Primer", "order": 3, "priority": "normal", "description": "Maps every §2.2 proposal variable to its CCHS PUMF column name and documents the CONSORT sample exclusion flowchart.", "keywords": ["CONSORT", "flowchart", "exclusions", "PUMF", "RDC", "17 of 19 chronic conditions", "§2.2", "variable mapping"], "related": ["project-proposal", "univariate-distributions", "cache-manifest", "eda-61"], "notes": "Key source explaining why 17 of 19 chronic conditions appear in PUMF while 2 require Statistics Canada RDC access.", "include_in_rag": true}, {"page_id": "univariate-distributions", "url": "/content/data-primer/univariate-distributions.html", "title": "Univariate Distributions (data-primer-1)", "group": "data-primer", "group_label": "Data Primer", "order": 4, "priority": "normal", "description": "Shows univariate distributions, frequencies, and summary statistics for all 70 variables in the analytic dataset.", "keywords": ["data-primer-1", "univariate", "70 variables", "Table 1", "descriptive statistics", "frequencies"], "related": ["variable-inclusion", "cache-manifest", "eda-65"], "notes": "Use for single-variable frequencies, missingness rates, and Table 1 baseline context.", "include_in_rag": true}, {"page_id": "eda-61", "url": "/content/predictors/eda-61.html", "title": "Exposure: Chronic Conditions (eda-61)", "group": "predictors", "group_label": "Predictors (Andersen Domains & Missingness)", "order": 5, "priority": "normal", "description": "Profiles prevalence and co-occurrence across the 17 PUMF chronic condition indicators (primary exposure block).", "keywords": ["exposure", "chronic conditions", "CCC", "prevalence", "comorbidity", "co-occurrence", "17 conditions"], "related": ["variable-inclusion", "model-2", "eda-65"], "notes": "Supports §5.3 bivariate checks and §5.7 condition-specific model sample size feasibility.", "include_in_rag": true}, {"page_id": "eda-62", "url": "/content/predictors/eda-62.html", "title": "Predisposing: Socio-demographic (eda-62)", "group": "predictors", "group_label": "Predictors (Andersen Domains & Missingness)", "order": 6, "priority": "normal", "description": "Profiles socio-demographic predictors: age, sex, marital status, education, immigration, visible minority, and household structure.", "keywords": ["predisposing", "socio-demographic", "age", "sex", "education", "immigration", "Andersen model"], "related": ["model-0", "eda-72", "model-3"], "notes": "Maps directly to the Andersen predisposing domain tested in model-0.", "include_in_rag": true}, {"page_id": "eda-63", "url": "/content/predictors/eda-63.html", "title": "Facilitating: Health System & Behaviours (eda-63)", "group": "predictors", "group_label": "Predictors (Andersen Domains & Missingness)", "order": 7, "priority": "normal", "description": "Profiles income, province, family doctor access, employment type, work schedule, occupation, and health behaviours.", "keywords": ["facilitating", "enabling", "income", "province", "family doctor", "occupation", "smoking", "alcohol", "BMI"], "related": ["variable-inclusion", "model-1", "eda-65"], "notes": "Covers the Andersen facilitating/enabling predictor block.", "include_in_rag": true}, {"page_id": "eda-64", "url": "/content/predictors/eda-64.html", "title": "Needs: Perceived Health & Limitations (eda-64)", "group": "predictors", "group_label": "Predictors (Andersen Domains & Missingness)", "order": 8, "priority": "normal", "description": "Profiles self-perceived general and mental health, health change, ADL functional limitations, injury status, and work stress.", "keywords": ["needs", "self-perceived health", "mental health", "ADL", "functional limitations", "work stress", "health toggle"], "related": ["model-1", "eda-81", "eda-65"], "notes": "The 3 self-perceived health items form the toggle between the 45-predictor and 48-predictor specifications.", "include_in_rag": true}, {"page_id": "eda-65", "url": "/content/predictors/eda-65.html", "title": "Missingness (eda-65)", "group": "predictors", "group_label": "Predictors (Andersen Domains & Missingness)", "order": 9, "priority": "normal", "description": "Quantifies missing data patterns across all predictors and runs Little's MCAR test to guide §5.1 missingness handling.", "keywords": ["missing data", "missingness", "Little MCAR", "complete cases", "59309", "imputation", "flag_complete_predictors"], "related": ["univariate-distributions", "model-1", "cache-manifest"], "notes": "Documents complete-predictor coverage (59,309 of 63,843 rows) and missing-as-category rationale.", "include_in_rag": true}, {"page_id": "eda-5", "url": "/content/outcome/eda-5.html", "title": "Outcome: LOP Day Decomposition (eda-5)", "group": "outcome", "group_label": "Outcome Exploration", "order": 10, "priority": "normal", "description": "Decomposes Loss of Productivity (LOP) absent days by cause and quantifies zero inflation and the chronic-condition share.", "keywords": ["LOP", "days_absent_total", "days_absent_chronic", "lopg040", "zero inflation", "70.5%", "cause decomposition"], "related": ["eda-71", "eda-72", "cache-manifest"], "notes": "Key source for how days_absent_total and days_absent_chronic behave.", "include_in_rag": true}, {"page_id": "eda-71", "url": "/content/outcome/eda-71.html", "title": "Outcome: Distribution Shapes (eda-71)", "group": "outcome", "group_label": "Outcome Exploration", "order": 11, "priority": "normal", "description": "Compares days-absent distribution shapes across chronic and non-chronic subgroups to justify Negative Binomial count modeling.", "keywords": ["distribution shape", "overdispersion", "ECDF", "Negative Binomial", "Poisson", "chronic vs non-chronic"], "related": ["eda-5", "eda-72", "model-00", "model-1"], "notes": "Explains overdispersion and why Negative Binomial models outperform plain Poisson.", "include_in_rag": true}, {"page_id": "eda-72", "url": "/content/outcome/eda-72.html", "title": "Outcome: Rescaling (eda-72)", "group": "outcome", "group_label": "Outcome Exploration", "order": 12, "priority": "low", "description": "Compares No-Days vs. Chronic-Days groups and examines chronic-day intensity and rescaling choices on the predisposing block.", "keywords": ["rescaling", "outcome groups", "intensity", "No Days", "Chronic Days"], "related": ["eda-71", "eda-62", "model-00"], "notes": "Technical companion extending eda-71; start with eda-5 or eda-71 for general outcome questions.", "include_in_rag": true}, {"page_id": "model-00", "url": "/content/model/model-00.html", "title": "Bivariate Models (model-00)", "group": "modeling", "group_label": "Statistical Models", "order": 13, "priority": "normal", "description": "Fits unadjusted bivariate models (§5.3, Table 2), compares analytic bases, checks survey-cycle effects, and runs sensitivity checks.", "keywords": ["Table 2", "bivariate", "unadjusted", "table-two.csv", "cycle effect", "IRR"], "related": ["eda-81", "model-1", "project-proposal"], "notes": "Writes table-two.csv read by eda-81; notes the one §5.3 requirement impossible with PUMF data.", "include_in_rag": true}, {"page_id": "model-0", "url": "/content/model/model-0.html", "title": "Lasso Rehearsal with Predisposing (model-0)", "group": "modeling", "group_label": "Statistical Models", "order": 14, "priority": "low", "description": "Tests §5.4 LASSO variable selection and Negative Binomial refitting on the predisposing domain before running the full set.", "keywords": ["rehearsal", "predisposing LASSO", "survey weights", "cross-validation pilot"], "related": ["eda-62", "model-1"], "notes": "Pilot rehearsal before model-1; prefer model-1 or eda-81 for primary study results.", "include_in_rag": true}, {"page_id": "model-1", "url": "/content/model/model-1.html", "title": "Variable Selection with Lasso (model-1)", "group": "modeling", "group_label": "Statistical Models", "order": 15, "priority": "high", "description": "Runs full-set LASSO selection (§5.4) across four 2x2 specifications and refits primary Negative Binomial models (§5.5, Table 3).", "keywords": ["Table 3", "LASSO", "glmnet", "lambda.min", "lambda.1se", "Model 1", "Model 2", "Model 3", "Model 4", "primary multivariable"], "related": ["model-00", "model-0", "model-2", "model-3", "eda-81", "eda-82"], "notes": "Recommend eda-81 first for plain-language interpretation of the four specifications before raw tables.", "include_in_rag": true}, {"page_id": "model-2", "url": "/content/model/model-2.html", "title": "Condition-Specific Models (model-2)", "group": "modeling", "group_label": "Statistical Models", "order": 16, "priority": "high", "description": "Repeats the model-1 LASSO and Negative Binomial pipeline separately inside each of the 17 PUMF chronic-condition subgroups (§5.7–§5.8, Table 4).", "keywords": ["Table 4", "condition-specific", "subgroup models", "arthritis", "asthma", "diabetes", "mood disorder", "anxiety", "back problems"], "related": ["model-1", "eda-61", "eda-82"], "notes": "Covers 17 PUMF conditions; point readers to eda-82 for cross-frame synthesis.", "include_in_rag": true}, {"page_id": "model-3", "url": "/content/model/model-3.html", "title": "Sex-Stratified Models (model-3)", "group": "modeling", "group_label": "Statistical Models", "order": 17, "priority": "high", "description": "Repeats the model-1 pipeline separately for female and male strata (§5.9, Table 5) and compares them on a shared union model.", "keywords": ["Table 5", "sex-stratified", "female", "male", "gender comparison", "union model"], "related": ["model-1", "eda-62", "eda-82"], "notes": "Uses a union model so unselected LASSO terms are never misread as null associations.", "include_in_rag": true}, {"page_id": "eda-81", "url": "/content/analysis/eda-81.html", "title": "Story 1: Reading the Four Models (eda-81)", "group": "synthesis", "group_label": "Interpretation & Synthesis", "order": 18, "priority": "high", "description": "Explains lambda.min vs. lambda.1se and the perceived-health toggle, aligning bivariate, LASSO selection, and adjusted estimates.", "keywords": ["Story 1", "four models", "lambda.min", "lambda.1se", "perceived health toggle", "Graph g0", "Graph g1", "interpretation"], "related": ["model-00", "model-1", "eda-82", "eda-64"], "notes": "Best starting point for understanding how the four specifications compare. Does not cover model-2 or model-3.", "include_in_rag": true}, {"page_id": "eda-82", "url": "/content/analysis/eda-82.html", "title": "Story 2: What the Three Frames Say (eda-82)", "group": "synthesis", "group_label": "Interpretation & Synthesis", "order": 19, "priority": "high", "description": "Synthesizes findings across model-1 (pooled), model-2 (condition-specific), and model-3 (sex-stratified), and outlines next steps.", "keywords": ["Story 2", "three frames", "synthesis", "key takeaways", "pooled vs subgroup vs sex", "conclusions"], "related": ["model-1", "model-2", "model-3", "eda-81"], "notes": "Best starting point for high-level study takeaways comparing all three modeling frames.", "include_in_rag": true}, {"page_id": "pipeline-guide", "url": "/content/pipeline/pipeline-guide.html", "title": "Pipeline Guide", "group": "pipeline", "group_label": "Data Pipeline & Manifests", "order": 20, "priority": "normal", "description": "Documents the Ferry -> Ellis -> Test R data pipeline that pools both CCHS cycles and constructs outcome variables.", "keywords": ["pipeline", "1-ferry.R", "2-ellis.R", "flow.R", "R code", "data engineering", "harmonization", "pooling"], "related": ["cache-manifest", "input-manifest", "variable-inclusion"], "notes": "Use for questions on R pipeline architecture, harmonization, and how days_absent_total is computed.", "include_in_rag": true}, {"page_id": "cache-manifest", "url": "/content/pipeline/cache-manifest.html", "title": "CACHE Manifest", "group": "pipeline", "group_label": "Data Pipeline & Manifests", "order": 21, "priority": "normal", "description": "Records the exact schema, column list, and summary statistics of the 63,843-row, 70-column analytic Parquet dataset.", "keywords": ["CACHE", "parquet", "schema", "63843 rows", "70 columns", "mean 1.35", "zero 70.5%"], "related": ["pipeline-guide", "input-manifest", "variable-inclusion", "eda-5"], "notes": "Authoritative source for exact sample N, column count, mean absent days (1.35), and zero rate (70.5%).", "include_in_rag": true}, {"page_id": "input-manifest", "url": "/content/pipeline/input-manifest.html", "title": "INPUT Manifest", "group": "pipeline", "group_label": "Data Pipeline & Manifests", "order": 22, "priority": "low", "description": "Inventories the raw 2010–2011 and 2013–2014 CCHS SPSS files, survey modules, and cross-cycle variable name differences.", "keywords": ["INPUT", "SPSS", ".sav", "2010-2011", "2013-2014", "survey modules", "raw data"], "related": ["pipeline-guide", "cache-manifest"], "notes": "Raw SPSS files reside in data-private/ and are never published on the website.", "include_in_rag": true}, {"page_id": "site-map", "url": "/content/site-map.html", "title": "Site Map", "group": "docs", "group_label": "Documentation & Slides", "order": 23, "priority": "low", "description": "Maps site navigation, Quarto content production protocols (VERBATIM, REDIRECT, ADAPTED, COMPOSED), and proposal coverage.", "keywords": ["site map", "navigation", "protocols", "proposal coverage"], "related": ["index", "project-proposal"], "notes": "Secondary navigation reference; prefer direct report pages when answering research questions.", "include_in_rag": true}, {"page_id": "minding-the-agents", "url": "/content/docs/minding-the-agents/slides.html", "title": "Minding the Agents (Slides)", "group": "docs", "group_label": "Documentation & Slides", "order": 24, "priority": "low", "description": "RevealJS slide deck presenting the AI-assisted reproducible research workflow used to build this study.", "keywords": ["slides", "RevealJS", "talk", "presentation", "AI agents", "workflow"], "related": ["pipeline-guide", "site-map"], "notes": "Focuses on human-agent workflow methodology rather than CCHS epidemiological estimates.", "include_in_rag": true}], "issues": {"duplicates": [], "broken_links": [], "orphans": []}};
+    const GROUPS = DATA.groups;
+    const PAGES = DATA.pages;
+    const byId = Object.fromEntries(PAGES.map(p => [p.page_id, p]));
+    const NS = "http://www.w3.org/2000/svg";
+
+    // Dynamic grid layout: up to 4 group columns per row so any site size stays readable
+    const COLS = Math.min(4, Math.max(1, GROUPS.length));
+    const NODE_W = 210;
+    const NODE_H = 54;
+    const NODE_GAP = 12;
+    const PAD_X = 16;
+    const PAD_TOP = 38;
+    const PAD_BOT = 16;
+    const COL_W = NODE_W + PAD_X * 2;
+    const COL_GAP = 28;
+    const ROW_GAP = 28;
+    const MARGIN = 16;
+
+    const groupPages = Object.fromEntries(GROUPS.map(g => [g.id, []]));
+    PAGES.forEach(p => { if (groupPages[p.group]) groupPages[p.group].push(p); });
+
+    const numRows = Math.ceil(GROUPS.length / COLS);
+    const rowHeights = [];
+    for (let r = 0; r < numRows; r++) {
+      let maxCount = 1;
+      for (let c = 0; c < COLS; c++) {
+        const gi = r * COLS + c;
+        if (gi < GROUPS.length) {
+          maxCount = Math.max(maxCount, groupPages[GROUPS[gi].id].length);
+        }
+      }
+      rowHeights.push(PAD_TOP + maxCount * NODE_H + Math.max(0, maxCount - 1) * NODE_GAP + PAD_BOT);
+    }
+
+    const groupBoxes = [];
+    const nodePos = {};
+    let yCursor = MARGIN;
+    for (let r = 0; r < numRows; r++) {
+      const rh = rowHeights[r];
+      for (let c = 0; c < COLS; c++) {
+        const gi = r * COLS + c;
+        if (gi >= GROUPS.length) break;
+        const g = GROUPS[gi];
+        const gx = MARGIN + c * (COL_W + COL_GAP);
+        groupBoxes.push({ ...g, idx: gi + 1, x: gx, y: yCursor, w: COL_W, h: rh });
+        groupPages[g.id].forEach((p, pi) => {
+          nodePos[p.page_id] = {
+            x: gx + PAD_X,
+            y: yCursor + PAD_TOP + pi * (NODE_H + NODE_GAP)
+          };
+        });
+      }
+      yCursor += rh + ROW_GAP;
+    }
+
+    const svgW = MARGIN * 2 + COLS * COL_W + Math.max(0, COLS - 1) * COL_GAP;
+    const svgH = yCursor - ROW_GAP + MARGIN;
+
+    const svg = document.getElementById("graph");
+    svg.setAttribute("width", svgW);
+    svg.setAttribute("height", svgH);
+    svg.setAttribute("viewBox", `0 0 ${svgW} ${svgH}`);
+
+    const groupsLayer = document.getElementById("groupsLayer");
+    const edgesLayer = document.getElementById("edgesLayer");
+    const nodesLayer = document.getElementById("nodesLayer");
+    const sidebar = document.getElementById("sidebar");
+    const searchBox = document.getElementById("searchBox");
+    const groupFilter = document.getElementById("groupFilter");
+    const priorityFilter = document.getElementById("priorityFilter");
+    const showAllEdges = document.getElementById("showAllEdges");
+
+    GROUPS.forEach((g, i) => {
+      const opt = document.createElement("option");
+      opt.value = g.id;
+      opt.textContent = `${i + 1}. ${g.label}`;
+      groupFilter.appendChild(opt);
+    });
+
+    let selectedId = null;
+
+    function el(tag, attrs = {}) {
+      const n = document.createElementNS(NS, tag);
+      for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+      return n;
+    }
+
+    function esc(s) {
+      return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+
+    function trunc(s, max) {
+      return s.length > max ? s.slice(0, max - 1) + "…" : s;
+    }
+
+    function getNeighbors(id) {
+      const set = new Set([id]);
+      const src = byId[id];
+      if (src) src.related.forEach(r => { if (byId[r]) set.add(r); });
+      PAGES.forEach(p => { if (p.related.includes(id)) set.add(p.page_id); });
+      return set;
+    }
+
+    function matchesSearch(p, q) {
+      if (!q) return true;
+      const hay = [p.page_id, p.title, p.description, p.notes, ...(p.keywords || [])].join(" ").toLowerCase();
+      return hay.includes(q);
+    }
+
+    function render() {
+      groupsLayer.innerHTML = "";
+      edgesLayer.innerHTML = "";
+      nodesLayer.innerHTML = "";
+
+      const q = searchBox.value.trim().toLowerCase();
+      const gf = groupFilter.value;
+      const pf = priorityFilter.value;
+      const activeSet = selectedId ? getNeighbors(selectedId) : null;
+      const showAll = showAllEdges.checked;
+
+      groupBoxes.forEach(g => {
+        groupsLayer.appendChild(el("rect", { class: "group-bg", x: g.x, y: g.y, width: g.w, height: g.h }));
+        const t = el("text", { class: "group-title", x: g.x + 12, y: g.y + 22 });
+        t.textContent = trunc(`${g.idx}. ${g.label}`, 32);
+        groupsLayer.appendChild(t);
+      });
+
+      PAGES.forEach(src => {
+        const p1 = nodePos[src.page_id];
+        if (!p1) return;
+        src.related.forEach(tid => {
+          const dst = byId[tid];
+          const p2 = nodePos[tid];
+          if (!dst || !p2 || tid === src.page_id) return;
+
+          const isActive = selectedId && (src.page_id === selectedId || dst.page_id === selectedId);
+          const isDim = selectedId && !isActive;
+
+          const cx1 = p1.x + NODE_W / 2;
+          const cy1 = p1.y + NODE_H / 2;
+          const cx2 = p2.x + NODE_W / 2;
+          const cy2 = p2.y + NODE_H / 2;
+          const dx = cx2 - cx1;
+          const dy = cy2 - cy1;
+
+          let x1, y1, x2, y2, mx, my;
+          if (Math.abs(dx) >= Math.abs(dy)) {
+            x1 = dx >= 0 ? p1.x + NODE_W : p1.x;
+            y1 = cy1;
+            x2 = dx >= 0 ? p2.x : p2.x + NODE_W;
+            y2 = cy2;
+            mx = (x1 + x2) / 2;
+            my = (y1 + y2) / 2 - (Math.abs(dy) < 20 ? 18 : 0);
+          } else {
+            x1 = cx1;
+            y1 = dy >= 0 ? p1.y + NODE_H : p1.y;
+            x2 = cx2;
+            y2 = dy >= 0 ? p2.y : p2.y + NODE_H;
+            mx = (x1 + x2) / 2 + (Math.abs(dx) < 20 ? 22 : 0);
+            my = (y1 + y2) / 2;
+          }
+
+          const d = `M ${x1} ${y1} Q ${mx} ${my}, ${x2} ${y2}`;
+          const cls = ["edge"];
+          if (showAll && !selectedId) cls.push("show-all");
+          if (!src.include_in_rag || !dst.include_in_rag) cls.push("dashed");
+          if (isActive) cls.push("active");
+          if (isDim) cls.push("dim");
+
+          edgesLayer.appendChild(el("path", {
+            d,
+            class: cls.join(" "),
+            "marker-end": isActive ? "url(#arrow-active)" : "url(#arrow)"
+          }));
+        });
+      });
+
+      PAGES.forEach(p => {
+        const pos = nodePos[p.page_id];
+        if (!pos) return;
+        const ok =
+          (gf === "all" || p.group === gf) &&
+          (pf === "all" || p.priority === pf) &&
+          matchesSearch(p, q);
+        const isDim = !ok || (activeSet && !activeSet.has(p.page_id));
+
+        const cls = ["node", `priority-${p.priority}`];
+        if (!p.include_in_rag) cls.push("excluded");
+        if (p.page_id === selectedId) cls.push("selected");
+        if (isDim) cls.push("dim");
+
+        const g = el("g", { class: cls.join(" "), transform: `translate(${pos.x}, ${pos.y})` });
+        g.appendChild(el("rect", { width: NODE_W, height: NODE_H }));
+
+        const title = el("text", { class: "node-title", x: 10, y: 22 });
+        const ord = p.order < 999 ? `${String(p.order).padStart(2, "0")}. ` : "";
+        title.textContent = trunc(`${ord}${p.title}`, 28);
+        g.appendChild(title);
+
+        const meta = el("text", { class: "node-meta", x: 10, y: 40 });
+        meta.textContent = p.include_in_rag
+          ? `${p.page_id} · ${p.priority} · ${p.related.length} links`
+          : `${p.page_id} · excluded`;
+        g.appendChild(meta);
+
+        g.addEventListener("click", () => {
+          selectedId = selectedId === p.page_id ? null : p.page_id;
+          render();
+          renderSidebar();
+        });
+        nodesLayer.appendChild(g);
+      });
+    }
+
+    function renderSidebar() {
+      if (!selectedId) {
+        const incCount = PAGES.filter(p => p.include_in_rag).length;
+        const linkCount = PAGES.reduce((a, p) => a + p.related.length, 0);
+        const issues = DATA.issues || {};
+        const warnCount = (issues.broken_links || []).length + (issues.duplicates || []).length;
+        sidebar.innerHTML = `
+          <div class="empty-hint">
+            <strong>Click any page node</strong> to isolate its 1-hop <code>related</code> links and inspect the metadata read by the RAG assistant.
+          </div>
+          <div class="stats-box">
+            <strong>Map Summary</strong><br/>
+            Pages: ${PAGES.length} (${incCount} indexed)<br/>
+            Groups: ${GROUPS.length}<br/>
+            Directed links: ${linkCount}<br/>
+            Validation issues: ${warnCount === 0 ? "0 (clean)" : warnCount}
+          </div>`;
+        return;
+      }
+      const p = byId[selectedId];
+      const incoming = PAGES.filter(x => x.related.includes(p.page_id)).map(x => x.page_id);
+      sidebar.innerHTML = `
+        <div class="badge-row">
+          <span class="badge ${p.priority === "high" ? "high" : ""}">priority: ${esc(p.priority)}</span>
+          <span class="badge">order: #${p.order}</span>
+          <span class="badge">${esc(p.group_label)}</span>
+          ${!p.include_in_rag ? '<span class="badge excluded">excluded from RAG</span>' : ""}
+        </div>
+        <h2 class="card-title">${esc(p.title)}</h2>
+        <div class="card-url">
+          <span>${esc(p.url)}</span>
+          <a class="open-link" href="${esc(p.url)}" target="_blank" rel="noopener">Open ↗</a>
+        </div>
+        <div>
+          <div class="field-label">Description</div>
+          <div class="field-val">${esc(p.description || "—")}</div>
+        </div>
+        ${p.keywords && p.keywords.length ? `
+          <div>
+            <div class="field-label">Keywords (Search Boost)</div>
+            <div class="chips">${p.keywords.map(k => `<span class="chip">${esc(k)}</span>`).join("")}</div>
+          </div>` : ""}
+        <div>
+          <div class="field-label">Related Outgoing (→)</div>
+          <div class="chips">${
+            p.related.length
+              ? p.related.map(r => `<span class="chip clickable" data-jump="${esc(r)}">${esc(r)}</span>`).join("")
+              : '<span class="field-val" style="color:#6c757d;">None</span>'
+          }</div>
+        </div>
+        <div>
+          <div class="field-label">Referenced By (←)</div>
+          <div class="chips">${
+            incoming.length
+              ? incoming.map(r => `<span class="chip clickable" data-jump="${esc(r)}">${esc(r)}</span>`).join("")
+              : '<span class="field-val" style="color:#6c757d;">None</span>'
+          }</div>
+        </div>
+        ${p.notes ? `<div><div class="field-label">Notes &amp; Caveats for AI</div><div class="field-val">${esc(p.notes)}</div></div>` : ""}
+      `;
+      sidebar.querySelectorAll("[data-jump]").forEach(chip => {
+        chip.addEventListener("click", () => {
+          const target = chip.getAttribute("data-jump");
+          if (byId[target]) {
+            selectedId = target;
+            render();
+            renderSidebar();
+          }
+        });
+      });
+    }
+
+    searchBox.addEventListener("input", render);
+    groupFilter.addEventListener("change", render);
+    priorityFilter.addEventListener("change", render);
+    showAllEdges.addEventListener("change", render);
+    document.getElementById("resetBtn").addEventListener("click", () => {
+      selectedId = null;
+      searchBox.value = "";
+      groupFilter.value = "all";
+      priorityFilter.value = "all";
+      showAllEdges.checked = false;
+      render();
+      renderSidebar();
+    });
+
+    render();
+    renderSidebar();
+  </script>
+</body>
+</html>

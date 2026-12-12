@@ -3,6 +3,7 @@ project:
   output-dir: _site
   resources:
     - assets/rag-widget.js
+    - graphs/rag-map.html
   pre-render:
     - scripts/copy-contract-assets.R
   post-render:
@@ -113,6 +114,6 @@ format:
     include-in-header:
       - text: |
           <script defer src="https://analytics.fidesaa.ca/script.js" data-website-id="e0f0f0c2-54b0-4119-bcd6-b2d786d0e7e6"></script>
-          <script defer src="/assets/rag-widget.js"></script>
+          <script defer src="/assets/rag-widget.js?v=3"></script>
     mermaid:
       theme: neutral

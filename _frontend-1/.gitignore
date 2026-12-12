@@ -2,3 +2,5 @@ _site/
 .quarto/
 !content/
 /.quarto/
+
+**/*.quarto_ipynb

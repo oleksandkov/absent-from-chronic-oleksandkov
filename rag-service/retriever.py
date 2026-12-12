@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from dataclasses import dataclass
@@ -51,7 +52,10 @@ class HybridRetriever:
         self.index_path = index_path
         self._mtime: float = 0.0
         self.meta: dict[str, str] = {}
-        self.pages: list[dict[str, str]] = []
+        self.pages: list[dict] = []
+        self.related_urls: dict[str, set[str]] = {}
+        self.page_priority: dict[str, str] = {}
+        self.page_keywords: dict[str, list[str]] = {}
         self.chunks: list[dict] = []
         self.id_to_idx: dict[int, int] = {}
         self.embeddings: np.ndarray | None = None
@@ -71,12 +75,74 @@ class HybridRetriever:
                 row["key"]: row["value"]
                 for row in conn.execute("SELECT key, value FROM meta")
             }
-            self.pages = [
-                dict(row)
-                for row in conn.execute(
+            page_cols = {row[1] for row in conn.execute("PRAGMA table_info(pages)")}
+            has_v2 = "priority" in page_cols and "keywords_json" in page_cols
+            has_enriched = "reading_order" in page_cols and "stage" in page_cols
+            if has_v2:
+                raw_pages = conn.execute(
+                    """
+                    SELECT url, title, report_id, summary,
+                           stage, stage_label, reading_order, priority,
+                           keywords_json, related_json, assistant_notes
+                    FROM pages
+                    ORDER BY reading_order, url
+                    """
+                ).fetchall()
+            elif has_enriched:
+                raw_pages = conn.execute(
+                    """
+                    SELECT url, title, report_id, summary,
+                           stage, stage_label, reading_order, related_json, assistant_notes
+                    FROM pages
+                    ORDER BY reading_order, url
+                    """
+                ).fetchall()
+            else:
+                raw_pages = conn.execute(
                     "SELECT url, title, report_id, summary FROM pages ORDER BY url"
-                )
-            ]
+                ).fetchall()
+
+            pages_out: list[dict] = []
+            for row in raw_pages:
+                d = dict(row)
+                d.setdefault("stage", "other")
+                d.setdefault("stage_label", "Other")
+                d.setdefault("reading_order", 999)
+                d.setdefault("priority", "normal")
+                d.setdefault("assistant_notes", "")
+                raw_kw = d.pop("keywords_json", "[]")
+                try:
+                    parsed_kw = json.loads(raw_kw) if raw_kw else []
+                    d["keywords"] = [str(k) for k in parsed_kw] if isinstance(parsed_kw, list) else []
+                except (TypeError, ValueError):
+                    d["keywords"] = []
+                raw_rel = d.pop("related_json", "[]")
+                try:
+                    parsed_rel = json.loads(raw_rel) if raw_rel else []
+                    d["related"] = [str(r) for r in parsed_rel] if isinstance(parsed_rel, list) else []
+                except (TypeError, ValueError):
+                    d["related"] = []
+                pages_out.append(d)
+            self.pages = pages_out
+            self.page_priority = {p["url"]: p.get("priority", "normal") for p in self.pages}
+            self.page_keywords = {
+                p["url"]: [k.lower() for k in (p.get("keywords") or [])]
+                for p in self.pages
+                if p.get("keywords")
+            }
+
+            # Build lightweight bidirectional 1-hop relationship graph (URL -> neighbor URLs)
+            rid_to_url = {p["report_id"]: p["url"] for p in self.pages if p.get("report_id")}
+            rel_graph: dict[str, set[str]] = {p["url"]: set() for p in self.pages}
+            for p in self.pages:
+                u = p["url"]
+                for rel_id in p.get("related") or []:
+                    target_url = rid_to_url.get(rel_id)
+                    if target_url and target_url != u:
+                        rel_graph.setdefault(u, set()).add(target_url)
+                        rel_graph.setdefault(target_url, set()).add(u)
+            self.related_urls = rel_graph
+
             rows = conn.execute(
                 """
                 SELECT id, chunk_type, url, anchor, page_title,
@@ -113,6 +179,12 @@ class HybridRetriever:
     @property
     def is_ready(self) -> bool:
         return bool(self.chunks) and self.embeddings is not None
+
+    def get_related_urls(self, url: str | None) -> set[str]:
+        if not url:
+            return set()
+        norm = url.split("#")[0].split("?")[0].strip()
+        return set(self.related_urls.get(norm, set()))
 
     def _fts_search(self, query: str, limit: int = 30) -> list[int]:
         tokens = re.findall(r"[A-Za-z0-9_\u0400-\u04FF]{2,}", query)
@@ -176,15 +248,42 @@ class HybridRetriever:
             if cid in self.id_to_idx:
                 scores[cid] = scores.get(cid, 0.0) + 1.15 / (k_rrf + rank + 1)
 
-        # Boost chunks from the user's current page when appropriate
+        # Boost chunks whose page-level curated keywords match the query
+        q_lower = query.lower()
+        kw_matched_urls = {
+            u
+            for u, kws in self.page_keywords.items()
+            if any(kw in q_lower for kw in kws if len(kw) >= 3)
+        }
+        if kw_matched_urls:
+            for cid in list(scores.keys()):
+                ch = self.chunks[self.id_to_idx[cid]]
+                if ch["url"] in kw_matched_urls:
+                    scores[cid] += 0.012
+
+        # Subtle tie-breaker by page priority (high > normal > low)
+        for cid in list(scores.keys()):
+            ch = self.chunks[self.id_to_idx[cid]]
+            pri = self.page_priority.get(ch["url"], "normal")
+            if pri == "high":
+                scores[cid] += 0.004
+            elif pri == "low":
+                scores[cid] -= 0.002
+
+        # Boost chunks from the user's current page and 1-hop related pages when appropriate
         if norm_current:
             page_boost = 0.035 if focus_current else 0.008
+            neighbor_urls = self.related_urls.get(norm_current, set())
+            neighbor_boost = 0.010 if focus_current else 0.005
             for idx, ch in enumerate(self.chunks):
-                if ch["url"] == norm_current:
-                    cid = ch["id"]
+                ch_url = ch["url"]
+                cid = ch["id"]
+                if ch_url == norm_current:
                     if cid in scores or focus_current:
                         base = scores.get(cid, float(max(0.0, sims[idx])) * 0.01)
                         scores[cid] = base + page_boost
+                elif ch_url in neighbor_urls and cid in scores:
+                    scores[cid] = scores[cid] + neighbor_boost
 
         ranked_ids = sorted(scores.keys(), key=lambda c: scores[c], reverse=True)
 

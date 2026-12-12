@@ -17,6 +17,11 @@
   const STORAGE_KEY = "afc_rag_chat_v2";
   const OPEN_KEY = "afc_rag_open_v1";
   const MAX_CHARS = 800;
+  const DEFAULT_BUTTON_LABEL = "ASK";
+  const BUTTON_LABEL =
+    (typeof window.AFC_RAG_BUTTON_LABEL === "string" &&
+      window.AFC_RAG_BUTTON_LABEL.trim()) ||
+    DEFAULT_BUTTON_LABEL;
 
   const isLocal =
     window.location.hostname === "localhost" ||
@@ -394,13 +399,13 @@
         }
         * { box-sizing: border-box; }
 
-        /* --- Minimal Flatly-Matched AFC Launcher Button --- */
+        /* --- Minimal Flatly-Matched ASK Launcher Button --- */
         .fab {
           pointer-events: auto;
           position: fixed;
           bottom: 20px;
           right: 20px;
-          width: 48px;
+          min-width: 48px;
           height: 48px;
           border-radius: 10px;
           border: 1px solid #22303e;
@@ -410,7 +415,7 @@
           display: inline-flex;
           align-items: center;
           justify-content: center;
-          padding: 0;
+          padding: 0 11px;
           box-shadow: 0 4px 12px rgba(44, 62, 80, 0.22);
           transition: background 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
         }
@@ -420,26 +425,26 @@
           box-shadow: 0 6px 16px rgba(44, 62, 80, 0.28);
         }
         .fab:active { transform: translateY(0); }
-        .fab .icon-afc, .fab .icon-close {
-          position: absolute;
-          transition: opacity 0.15s ease, transform 0.15s ease;
-        }
-        .fab .icon-afc {
+        .fab .icon-label {
           font-size: 13px;
           font-weight: 700;
           letter-spacing: 0.06em;
           color: #ffffff;
           line-height: 1;
+          white-space: nowrap;
+          transition: opacity 0.15s ease, transform 0.15s ease;
         }
         .fab .icon-close {
+          position: absolute;
           opacity: 0;
           transform: scale(0.8);
           font-size: 16px;
           font-weight: 500;
           color: #ffffff;
           line-height: 1;
+          transition: opacity 0.15s ease, transform 0.15s ease;
         }
-        .fab.is-open .icon-afc {
+        .fab.is-open .icon-label {
           opacity: 0;
           transform: scale(0.8);
         }
@@ -820,13 +825,11 @@
 
       <!-- Floating selection quote pill -->
       <button class="float-pill" id="quotePill" type="button">
-        <span class="pill-tag">AFC</span>
         <span>Ask about quote</span>
       </button>
 
       <!-- Floating chart / table hover pill -->
       <button class="float-pill" id="elementPill" type="button">
-        <span class="pill-tag">AFC</span>
         <span id="elementPillLabel">Ask about chart</span>
       </button>
 
@@ -860,9 +863,9 @@
         </form>
       </div>
 
-      <!-- Minimal Flatly AFC Launcher -->
-      <button class="fab" id="fab" aria-label="Open Absent from Chronic Assistant" title="Absent from Chronic">
-        <span class="icon-afc" aria-hidden="true">AFC</span>
+      <!-- Minimal Flatly ASK Launcher -->
+      <button class="fab" id="fab" aria-label="Open research assistant" title="${escapeHtml(BUTTON_LABEL)}">
+        <span class="icon-label" aria-hidden="true">${escapeHtml(BUTTON_LABEL)}</span>
         <span class="icon-close" aria-hidden="true">✕</span>
       </button>
     `;

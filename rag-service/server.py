@@ -247,6 +247,8 @@ def chat(req: ChatRequest, request: Request) -> StreamingResponse:
                 selected_table=selected_table,
                 image_caption=selected_image.caption if selected_image else None,
                 has_image=selected_image is not None,
+                pages=retriever.pages,
+                related_urls=retriever.get_related_urls(req.current_url),
             )
 
             image_payload = (

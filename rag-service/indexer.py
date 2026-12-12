@@ -19,15 +19,17 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import re
 import sqlite3
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
+import yaml
 from bs4 import BeautifulSoup, NavigableString, Tag
 from dotenv import load_dotenv
 
@@ -66,8 +68,57 @@ class RawChunk:
 class PageRecord:
     url: str
     title: str
-    report_id: str
-    summary: str
+    report_id: str  # canonical page_id (stored in report_id column for backward compatibility)
+    summary: str    # description / role
+    stage: str = "other"          # group id
+    stage_label: str = "Other"    # group label
+    reading_order: int = 999
+    priority: str = "normal"      # high | normal | low
+    keywords: list[str] = field(default_factory=list)
+    related: list[str] = field(default_factory=list)
+    assistant_notes: str = ""     # notes / caveats
+
+
+def load_file_map(file_map_path: Path | None) -> tuple[dict[str, str], dict[str, dict], dict[str, str]]:
+    """Load optional YAML or JSON frontend file-map manifest (v1 or v2 schema).
+
+    Returns (group_labels, entries_by_url, map_meta). Falls back to empty dicts if missing.
+    """
+    if file_map_path is None or not file_map_path.exists():
+        return {}, {}, {}
+
+    raw_text = file_map_path.read_text(encoding="utf-8")
+    suffix = file_map_path.suffix.lower()
+    if suffix == ".json":
+        data = json.loads(raw_text)
+    else:
+        data = yaml.safe_load(raw_text) or {}
+
+    if not isinstance(data, dict):
+        raise ValueError(f"Invalid file-map root in {file_map_path}: expected a mapping.")
+
+    map_meta = {
+        "site": str(data.get("site") or data.get("project") or "").strip(),
+        "audience": str(data.get("audience") or "").strip(),
+    }
+
+    group_labels: dict[str, str] = {}
+    for grp in (data.get("groups") or data.get("stages") or []):
+        if isinstance(grp, dict) and grp.get("id"):
+            gid = str(grp["id"]).strip()
+            group_labels[gid] = str(grp.get("label") or gid).strip()
+
+    entries_by_url: dict[str, dict] = {}
+    for item in data.get("pages") or []:
+        if not isinstance(item, dict):
+            continue
+        raw_url = str(item.get("url") or "").strip()
+        if not raw_url:
+            continue
+        norm_url = raw_url if raw_url.startswith("/") else f"/{raw_url}"
+        entries_by_url[norm_url] = item
+
+    return group_labels, entries_by_url, map_meta
 
 
 def clean_ws(text: str) -> str:
@@ -421,7 +472,14 @@ def init_db(conn: sqlite3.Connection) -> None:
             url TEXT PRIMARY KEY,
             title TEXT NOT NULL,
             report_id TEXT NOT NULL,
-            summary TEXT NOT NULL
+            summary TEXT NOT NULL,
+            stage TEXT NOT NULL DEFAULT 'other',
+            stage_label TEXT NOT NULL DEFAULT 'Other',
+            reading_order INTEGER NOT NULL DEFAULT 999,
+            priority TEXT NOT NULL DEFAULT 'normal',
+            keywords_json TEXT NOT NULL DEFAULT '[]',
+            related_json TEXT NOT NULL DEFAULT '[]',
+            assistant_notes TEXT NOT NULL DEFAULT ''
         );
 
         CREATE TABLE IF NOT EXISTS chunks (
@@ -448,6 +506,20 @@ def init_db(conn: sqlite3.Connection) -> None:
         );
         """
     )
+    # Migrate older SQLite databases in-place without losing embedding_cache
+    existing_cols = {row[1] for row in conn.execute("PRAGMA table_info(pages)")}
+    migrations = [
+        ("stage", "TEXT NOT NULL DEFAULT 'other'"),
+        ("stage_label", "TEXT NOT NULL DEFAULT 'Other'"),
+        ("reading_order", "INTEGER NOT NULL DEFAULT 999"),
+        ("priority", "TEXT NOT NULL DEFAULT 'normal'"),
+        ("keywords_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("related_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("assistant_notes", "TEXT NOT NULL DEFAULT ''"),
+    ]
+    for col_name, col_def in migrations:
+        if col_name not in existing_cols:
+            conn.execute(f"ALTER TABLE pages ADD COLUMN {col_name} {col_def}")
     conn.commit()
 
 
@@ -476,6 +548,11 @@ def main() -> None:
     knowledge_dir = (service_dir / os.getenv("KNOWLEDGE_DIR", "./knowledge")).resolve()
     index_path = (service_dir / os.getenv("RAG_INDEX_PATH", "./data/rag-index.sqlite")).resolve()
 
+    raw_file_map = os.getenv("FRONTEND_FILE_MAP", "../_frontend-1/file-map.yml").strip()
+    file_map_path = (service_dir / raw_file_map).resolve() if raw_file_map else None
+    group_labels, file_map_entries, map_meta = load_file_map(file_map_path)
+    file_map_active = bool(file_map_entries)
+
     if not site_content_dir.exists():
         raise SystemExit(
             f"Site content directory not found: {site_content_dir}\n"
@@ -485,12 +562,77 @@ def main() -> None:
     t0 = time.time()
     pages: list[PageRecord] = []
     all_chunks: list[RawChunk] = []
+    mapped_count = 0
+    unmapped_urls: list[str] = []
+    excluded_urls: list[str] = []
 
     for html_path in sorted(site_content_dir.rglob("*.html")):
+        rel_posix = html_path.relative_to(site_content_dir).as_posix()
+        candidate_url = f"/content/{rel_posix}"
+        fm_entry = file_map_entries.get(candidate_url)
+        if fm_entry is not None and fm_entry.get("include_in_rag", True) is False:
+            excluded_urls.append(candidate_url)
+            continue
+
         page_rec, page_chunks = parse_html_page(html_path, site_content_dir)
         if page_rec is not None:
+            # Auto-derive fallback group from parent directory name
+            rel_parts = rel_posix.split("/")
+            auto_group = rel_parts[0] if len(rel_parts) >= 2 else "other"
+
+            if fm_entry is not None:
+                mapped_count += 1
+                if fm_entry.get("title"):
+                    page_rec.title = str(fm_entry["title"]).strip()
+                pid = fm_entry.get("page_id") or fm_entry.get("id") or fm_entry.get("report_id")
+                if pid:
+                    page_rec.report_id = str(pid).strip()
+                desc_text = fm_entry.get("description") or fm_entry.get("role") or fm_entry.get("summary")
+                if desc_text:
+                    page_rec.summary = clean_ws(str(desc_text))
+                group_id = str(fm_entry.get("group") or fm_entry.get("stage") or auto_group).strip() or "other"
+                page_rec.stage = group_id
+                page_rec.stage_label = group_labels.get(
+                    group_id, group_id.replace("-", " ").title()
+                )
+                if fm_entry.get("order") is not None:
+                    page_rec.reading_order = int(fm_entry["order"])
+                pri = str(fm_entry.get("priority") or "normal").strip().lower()
+                page_rec.priority = pri if pri in ("high", "normal", "low") else "normal"
+                raw_kw = fm_entry.get("keywords") or []
+                if isinstance(raw_kw, list):
+                    page_rec.keywords = [str(k).strip() for k in raw_kw if str(k).strip()]
+                raw_rel = fm_entry.get("related") or []
+                if isinstance(raw_rel, list):
+                    page_rec.related = [str(r).strip() for r in raw_rel if str(r).strip()]
+                notes_text = fm_entry.get("notes") or fm_entry.get("assistant_notes")
+                if notes_text:
+                    page_rec.assistant_notes = clean_ws(str(notes_text))
+            else:
+                page_rec.stage = auto_group
+                page_rec.stage_label = group_labels.get(
+                    auto_group, auto_group.replace("-", " ").title()
+                )
+                if file_map_active:
+                    unmapped_urls.append(page_rec.url)
+
             pages.append(page_rec)
             all_chunks.extend(page_chunks)
+
+    pages.sort(key=lambda p: (p.reading_order, p.url))
+
+    # Auto-generate Mermaid + interactive HTML graphs inside <file-map dir>/graphs/
+    if file_map_active and file_map_path is not None:
+        from render_map import generate_graphs
+
+        md_graph, html_graph, map_issues = generate_graphs(file_map_path)
+        print(f"Graphs updated: {md_graph.name}, {html_graph.name} -> {md_graph.parent}")
+        if map_issues["duplicates"]:
+            print(f"  [Warn] Duplicate page_ids in file-map: {', '.join(map_issues['duplicates'])}")
+        if map_issues["broken_links"]:
+            print(f"  [Warn] Broken related links in file-map: {', '.join(map_issues['broken_links'])}")
+        if map_issues["orphans"]:
+            print(f"  [Info] Orphan pages (0 links): {', '.join(map_issues['orphans'])}")
 
     knowledge_chunks = parse_knowledge_md(knowledge_dir)
     all_chunks.extend(knowledge_chunks)
@@ -517,15 +659,28 @@ def main() -> None:
 
     mode_label = "content-only" if args.content_only else "full (content + R code)"
     print(f"Mode: {mode_label}")
+    if file_map_active:
+        print(
+            f"File-map: {file_map_path} "
+            f"(mapped={mapped_count}, auto-discovered={len(unmapped_urls)}, excluded={len(excluded_urls)})"
+        )
+        for u in unmapped_urls:
+            print(f"  [Info] Unmapped page auto-discovered: {u}")
+        for u in excluded_urls:
+            print(f"  [Skip] Excluded by file-map: {u}")
+    else:
+        print("File-map: not found (using HTML auto-discovery fallback)")
     print(f"Parsed {len(pages)} website pages + {len(knowledge_chunks)} knowledge chunks + {len(r_script_chunks)} core R chunks")
     print(f"Total unique chunks: {len(deduped)} (content={content_count}, code={code_count}, ~{total_chars // 4:,} tokens)")
 
     if args.dry_run:
-        print("\n[DryRun] Sample pages catalog:")
-        for p in pages[:10]:
-            print(f"  - {p.url} ({p.report_id}): {p.title}")
-        if len(pages) > 10:
-            print(f"  ... and {len(pages) - 10} more pages")
+        print("\n[DryRun] Structured pages catalog:")
+        for p in pages:
+            rel_str = f" | related={','.join(p.related)}" if p.related else ""
+            print(
+                f"  [{p.reading_order:02d}] ({p.stage}/{p.priority}) "
+                f"{p.url} ({p.report_id}): {p.title}{rel_str}"
+            )
         print(f"[DryRun] Completed in {time.time() - t0:.2f}s (no API calls made).")
         return
 
@@ -597,8 +752,29 @@ def main() -> None:
     with conn:
         conn.execute("DELETE FROM pages")
         conn.executemany(
-            "INSERT INTO pages (url, title, report_id, summary) VALUES (?, ?, ?, ?)",
-            [(p.url, p.title, p.report_id, p.summary) for p in pages],
+            """
+            INSERT INTO pages (
+                url, title, report_id, summary,
+                stage, stage_label, reading_order, priority,
+                keywords_json, related_json, assistant_notes
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (
+                    p.url,
+                    p.title,
+                    p.report_id,
+                    p.summary,
+                    p.stage,
+                    p.stage_label,
+                    p.reading_order,
+                    p.priority,
+                    json.dumps(p.keywords, ensure_ascii=False),
+                    json.dumps(p.related, ensure_ascii=False),
+                    p.assistant_notes,
+                )
+                for p in pages
+            ],
         )
 
         conn.execute("DELETE FROM chunks")
@@ -638,6 +814,15 @@ def main() -> None:
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('indexed_at', ?)",
             (datetime.now(timezone.utc).isoformat(),),
         )
+        conn.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('file_map_used', ?)",
+            ("true" if file_map_active else "false",),
+        )
+        if map_meta.get("audience"):
+            conn.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('site_audience', ?)",
+                (map_meta["audience"],),
+            )
 
     conn.close()
     size_mb = index_path.stat().st_size / (1024 * 1024)
